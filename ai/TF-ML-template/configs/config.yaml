@@ -1,0 +1,83 @@
+# Configuration for the TensorFlow ML Project
+
+# Model configuration
+model:
+  name: "base_model"
+  architecture: "dense"  # dense, cnn, rnn, transformer
+  input_shape: [28, 28, 1]  # Example for MNIST-like data
+  num_classes: 10
+  
+  # Layer configurations
+  hidden_layers: [128, 64, 32]
+  dropout_rate: 0.2
+  activation: "relu"
+  output_activation: "softmax"
+
+# Training configuration
+training:
+  batch_size: 32
+  epochs: 50
+  learning_rate: 0.001
+  optimizer: "adam"  # adam, sgd, rmsprop
+  
+  # Loss and metrics
+  loss: "sparse_categorical_crossentropy"
+  metrics: ["accuracy"]
+  
+  # Validation
+  validation_split: 0.2
+  shuffle: true
+  
+  # Early stopping
+  early_stopping:
+    enabled: true
+    patience: 10
+    monitor: "val_loss"
+    restore_best_weights: true
+
+# Data configuration
+data:
+  # Data paths (relative to project root)
+  raw_data_path: "data/raw"
+  processed_data_path: "data/processed"
+  external_data_path: "data/external"
+  
+  # Data preprocessing
+  normalize: true
+  augmentation:
+    enabled: false
+    rotation_range: 10
+    width_shift_range: 0.1
+    height_shift_range: 0.1
+    horizontal_flip: false
+
+# Paths and directories
+paths:
+  models_dir: "models"
+  logs_dir: "logs"
+  checkpoints_dir: "models/checkpoints"
+  saved_models_dir: "models/saved_models"
+  tensorboard_logs: "logs/tensorboard"
+
+# Logging configuration
+logging:
+  level: "INFO"  # DEBUG, INFO, WARNING, ERROR
+  log_to_file: true
+  log_file: "logs/training.log"
+  
+# TensorBoard configuration
+tensorboard:
+  enabled: true
+  update_freq: "epoch"  # batch, epoch
+  histogram_freq: 1
+  write_graph: true
+  write_images: false
+
+# Random seed for reproducibility
+seed: 42
+
+# GPU configuration
+gpu:
+  enabled: true
+  memory_growth: true  # Allow GPU memory to grow dynamically
+  mixed_precision: false  # Enable mixed precision training
