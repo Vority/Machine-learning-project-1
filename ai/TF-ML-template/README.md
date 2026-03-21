@@ -1,17 +1,17 @@
-# TensorFlow ML Project
+# PyTorch ML Project
 
-A well-structured machine learning project template using TensorFlow and Python. This project is designed to be modular, scalable, and perfect for learning TensorFlow while following best practices.
+A well-structured machine learning project template using PyTorch and Python. This project is designed to be modular, scalable, and perfect for learning PyTorch while following best practices.
 
 ## 🏗️ Project Structure
 
 ```
-tensorflow-ml-project/
+pytorch-ml-project/
 ├── data/                    # Data storage
 │   ├── raw/                # Original data
 │   ├── processed/          # Processed data
 │   └── external/           # External data sources
 ├── models/                 # Trained models
-│   ├── saved_models/       # SavedModel format
+│   ├── saved_models/       # PyTorch model files (.pth)
 │   └── checkpoints/        # Training checkpoints
 ├── notebooks/              # Jupyter notebooks
 ├── src/ml_project/         # Source code
@@ -33,7 +33,7 @@ tensorflow-ml-project/
 ```bash
 # Clone the repository
 git clone <your-repo-url>
-cd tensorflow-ml-project
+cd pytorch-ml-project
 
 # Create virtual environment (recommended)
 python -m venv venv
@@ -46,7 +46,8 @@ pip install -r requirements.txt
 ### 2. Basic Usage
 
 ```python
-import tensorflow as tf
+import torch
+import torch.nn as nn
 from src.ml_project.models.base_models import create_model
 from src.ml_project.training.trainer import Trainer
 from src.ml_project.utils.helpers import load_config

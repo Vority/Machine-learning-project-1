@@ -1,200 +1,299 @@
 """
-Training utilities and trainer class for TensorFlow models.
+Training utilities and trainer class for PyTorch models.
 """
 
-import tensorflow as tf
+import torch
+import torch.nn as nn
+import torch.optim as optim
+from torch.utils.data import DataLoader, TensorDataset
 import numpy as np
 from pathlib import Path
-from typing import Tuple, Dict, Any, Optional, List
+from typing import Tuple, Dict, Any, Optional, List, Union
 import logging
+from tqdm import tqdm
 
 
 class Trainer:
-    """Main training class for TensorFlow models."""
+    """Main training class for PyTorch models."""
     
-    def __init__(self, model: tf.keras.Model, config: Dict[str, Any]):
+    def __init__(self, model: nn.Module, config: Dict[str, Any], device: torch.device = None):
         self.model = model
         self.config = config
-        self.history = None
+        self.device = device or torch.device('cuda' if torch.cuda.is_available() else 'cpu')
+        self.model.to(self.device)
+        self.history = {'train_loss': [], 'train_acc': [], 'val_loss': [], 'val_acc': []}
         self.logger = logging.getLogger(__name__)
         
-    def train(self, 
-              x_train: np.ndarray, 
-              y_train: np.ndarray,
-              x_val: Optional[np.ndarray] = None,
-              y_val: Optional[np.ndarray] = None,
-              callbacks: Optional[List[tf.keras.callbacks.Callback]] = None) -> tf.keras.callbacks.History:
-        """Train the model with given data."""
+        # Setup optimizer and criterion
+        self._setup_optimizer()
+        self._setup_criterion()
         
-        # Get training configuration
+    def _setup_optimizer(self):
+        """Setup optimizer based on config."""
         training_config = self.config.get('training', {})
-        batch_size = training_config.get('batch_size', 32)
-        epochs = training_config.get('epochs', 10)
-        validation_split = training_config.get('validation_split', 0.2)
-        shuffle = training_config.get('shuffle', True)
+        optimizer_name = training_config.get('optimizer', 'adam').lower()
+        learning_rate = training_config.get('learning_rate', 0.001)
         
-        # Prepare validation data
-        validation_data = None
-        if x_val is not None and y_val is not None:
-            validation_data = (x_val, y_val)
-            validation_split = 0.0  # Don't split if validation data provided
+        if optimizer_name == 'adam':
+            self.optimizer = optim.Adam(self.model.parameters(), lr=learning_rate)
+        elif optimizer_name == 'sgd':
+            momentum = training_config.get('momentum', 0.9)
+            self.optimizer = optim.SGD(self.model.parameters(), lr=learning_rate, momentum=momentum)
+        elif optimizer_name == 'adamw':
+            self.optimizer = optim.AdamW(self.model.parameters(), lr=learning_rate)
+        else:
+            raise ValueError(f"Unsupported optimizer: {optimizer_name}")
+            
+    def _setup_criterion(self):
+        """Setup loss function based on config."""
+        training_config = self.config.get('training', {})
+        loss_name = training_config.get('loss', 'cross_entropy').lower()
         
-        self.logger.info(f"Starting training for {epochs} epochs...")
-        self.logger.info(f"Training samples: {len(x_train)}")
-        if validation_data:
-            self.logger.info(f"Validation samples: {len(x_val)}")
+        if loss_name in ['cross_entropy', 'crossentropy']:
+            self.criterion = nn.CrossEntropyLoss()
+        elif loss_name == 'mse':
+            self.criterion = nn.MSELoss()
+        elif loss_name == 'mae':
+            self.criterion = nn.L1Loss()
+        else:
+            raise ValueError(f"Unsupported loss function: {loss_name}")
+    
+    def train_epoch(self, train_loader: DataLoader) -> Tuple[float, float]:
+        """Train the model for one epoch."""
+        self.model.train()
+        running_loss = 0.0
+        correct = 0
+        total = 0
         
-        # Train the model
-        self.history = self.model.fit(
-            x_train, y_train,
-            batch_size=batch_size,
-            epochs=epochs,
-            validation_data=validation_data,
-            validation_split=validation_split,
-            shuffle=shuffle,
-            callbacks=callbacks or [],
-            verbose=1
-        )
+        progress_bar = tqdm(train_loader, desc="Training")
+        for batch_idx, (data, target) in enumerate(progress_bar):
+            data, target = data.to(self.device), target.to(self.device)
+            
+            # Zero gradients
+            self.optimizer.zero_grad()
+            
+            # Forward pass
+            outputs = self.model(data)
+            loss = self.criterion(outputs, target)
+            
+            # Backward pass
+            loss.backward()
+            self.optimizer.step()
+            
+            # Statistics
+            running_loss += loss.item()
+            if len(target.shape) == 1:  # Classification
+                _, predicted = torch.max(outputs.data, 1)
+                total += target.size(0)
+                correct += (predicted == target).sum().item()
+            
+            # Update progress bar
+            if len(target.shape) == 1:
+                accuracy = 100. * correct / total
+                progress_bar.set_postfix({
+                    'Loss': f'{loss.item():.4f}',
+                    'Acc': f'{accuracy:.2f}%'
+                })
+        
+        epoch_loss = running_loss / len(train_loader)
+        epoch_acc = 100. * correct / total if total > 0 else 0
+        return epoch_loss, epoch_acc
+    
+    def validate_epoch(self, val_loader: DataLoader) -> Tuple[float, float]:
+        """Validate the model."""
+        self.model.eval()
+        running_loss = 0.0
+        correct = 0
+        total = 0
+        
+        with torch.no_grad():
+            progress_bar = tqdm(val_loader, desc="Validation")
+            for data, target in progress_bar:
+                data, target = data.to(self.device), target.to(self.device)
+                outputs = self.model(data)
+                loss = self.criterion(outputs, target)
+                
+                running_loss += loss.item()
+                if len(target.shape) == 1:  # Classification
+                    _, predicted = torch.max(outputs.data, 1)
+                    total += target.size(0)
+                    correct += (predicted == target).sum().item()
+                
+                progress_bar.set_postfix({'Loss': f'{loss.item():.4f}'})
+        
+        epoch_loss = running_loss / len(val_loader)
+        epoch_acc = 100. * correct / total if total > 0 else 0
+        return epoch_loss, epoch_acc
+    
+    def train(self, 
+              train_loader: DataLoader,
+              val_loader: Optional[DataLoader] = None,
+              epochs: Optional[int] = None) -> Dict[str, List[float]]:
+        """Train the model with given data loaders."""
+        
+        training_config = self.config.get('training', {})
+        epochs = epochs or training_config.get('epochs', 10)
+        
+        self.logger.info(f"Starting training for {epochs} epochs")
+        self.logger.info(f"Device: {self.device}")
+        self.logger.info(f"Model parameters: {sum(p.numel() for p in self.model.parameters()):,}")
+        
+        best_val_loss = float('inf')
+        
+        for epoch in range(epochs):
+            self.logger.info(f"\nEpoch {epoch+1}/{epochs}")
+            
+            # Training
+            train_loss, train_acc = self.train_epoch(train_loader)
+            self.history['train_loss'].append(train_loss)
+            self.history['train_acc'].append(train_acc)
+            
+            print(f"Train Loss: {train_loss:.4f}, Train Acc: {train_acc:.2f}%")
+            
+            # Validation
+            if val_loader is not None:
+                val_loss, val_acc = self.validate_epoch(val_loader)
+                self.history['val_loss'].append(val_loss)
+                self.history['val_acc'].append(val_acc)
+                
+                print(f"Val Loss: {val_loss:.4f}, Val Acc: {val_acc:.2f}%")
+                
+                # Save best model
+                if val_loss < best_val_loss:
+                    best_val_loss = val_loss
+                    self.save_checkpoint('best_model.pth')
+                    self.logger.info("✅ New best model saved!")
+            
+            # Save checkpoint every few epochs
+            if (epoch + 1) % 5 == 0:
+                self.save_checkpoint(f'checkpoint_epoch_{epoch+1}.pth')
         
         self.logger.info("Training completed!")
         return self.history
     
-    def evaluate(self, x_test: np.ndarray, y_test: np.ndarray) -> Dict[str, float]:
-        """Evaluate the model on test data."""
-        self.logger.info("Evaluating model...")
+    def save_checkpoint(self, filename: str, save_dir: Optional[str] = None):
+        """Save model checkpoint."""
+        if save_dir is None:
+            save_dir = self.config.get('paths', {}).get('checkpoints_dir', 'models/checkpoints')
         
-        # Get evaluation metrics
-        evaluation = self.model.evaluate(x_test, y_test, verbose=0)
+        save_path = Path(save_dir)
+        save_path.mkdir(parents=True, exist_ok=True)
         
-        # Create results dictionary
-        metric_names = self.model.metrics_names
-        results = dict(zip(metric_names, evaluation))
+        checkpoint = {
+            'model_state_dict': self.model.state_dict(),
+            'optimizer_state_dict': self.optimizer.state_dict(),
+            'model_class': self.model.__class__.__name__,
+            'history': self.history
+        }
         
-        self.logger.info("Evaluation results:")
-        for metric, value in results.items():
-            self.logger.info(f"  {metric}: {value:.4f}")
-            
-        return results
+        torch.save(checkpoint, save_path / filename)
+        self.logger.info(f"Checkpoint saved: {save_path / filename}")
     
-    def predict(self, x: np.ndarray) -> np.ndarray:
-        """Make predictions with the trained model."""
-        return self.model.predict(x)
-    
-    def save_model(self, filepath: str):
-        """Save the trained model."""
-        save_path = Path(filepath)
-        save_path.parent.mkdir(parents=True, exist_ok=True)
+    def load_checkpoint(self, filepath: str):
+        """Load model checkpoint."""
+        checkpoint = torch.load(filepath, map_location=self.device)
+        self.model.load_state_dict(checkpoint['model_state_dict'])
+        self.optimizer.load_state_dict(checkpoint['optimizer_state_dict'])
         
-        self.model.save(str(save_path))
-        self.logger.info(f"Model saved to: {save_path}")
-    
-    def load_model(self, filepath: str):
-        """Load a saved model."""
-        self.model = tf.keras.models.load_model(filepath)
-        self.logger.info(f"Model loaded from: {filepath}")
-        return self.model
-    
-    def plot_training_history(self):
-        """Plot training history if available."""
-        if self.history is None:
-            self.logger.warning("No training history available to plot")
-            return
-            
-        try:
-            import matplotlib.pyplot as plt
-            
-            # Plot training & validation accuracy
-            plt.figure(figsize=(12, 4))
-            
-            # Accuracy plot
-            plt.subplot(1, 2, 1)
-            if 'accuracy' in self.history.history:
-                plt.plot(self.history.history['accuracy'], label='Training Accuracy')
-            if 'val_accuracy' in self.history.history:
-                plt.plot(self.history.history['val_accuracy'], label='Validation Accuracy')
-            plt.title('Model Accuracy')
-            plt.xlabel('Epoch')
-            plt.ylabel('Accuracy')
-            plt.legend()
-            
-            # Loss plot
-            plt.subplot(1, 2, 2)
-            plt.plot(self.history.history['loss'], label='Training Loss')
-            if 'val_loss' in self.history.history:
-                plt.plot(self.history.history['val_loss'], label='Validation Loss')
-            plt.title('Model Loss')
-            plt.xlabel('Epoch')
-            plt.ylabel('Loss')
-            plt.legend()
-            
-            plt.tight_layout()
-            plt.show()
-            
-        except ImportError:
-            self.logger.warning("Matplotlib not available for plotting")
+        if 'history' in checkpoint:
+            self.history = checkpoint['history']
+        
+        self.logger.info(f"Checkpoint loaded: {filepath}")
 
 
-def prepare_data(x: np.ndarray, y: np.ndarray, 
-                validation_split: float = 0.2,
-                test_split: float = 0.1,
-                shuffle: bool = True,
-                random_state: int = 42) -> Tuple[np.ndarray, ...]:
-    """
-    Split data into train, validation, and test sets.
+# Utility functions for data preparation
+def prepare_data_loaders(x_train: np.ndarray, 
+                        y_train: np.ndarray,
+                        x_val: Optional[np.ndarray] = None,
+                        y_val: Optional[np.ndarray] = None,
+                        batch_size: int = 32,
+                        shuffle: bool = True) -> Tuple[DataLoader, Optional[DataLoader]]:
+    """Prepare PyTorch data loaders from numpy arrays."""
     
-    Returns:
-        x_train, x_val, x_test, y_train, y_val, y_test
-    """
+    # Convert to tensors
+    x_train_tensor = torch.FloatTensor(x_train)
+    y_train_tensor = torch.LongTensor(y_train)
     
-    # Set random seed for reproducibility
-    np.random.seed(random_state)
+    # Create train dataset and loader
+    train_dataset = TensorDataset(x_train_tensor, y_train_tensor)
+    train_loader = DataLoader(train_dataset, batch_size=batch_size, shuffle=shuffle)
     
-    # Shuffle data if requested
-    if shuffle:
-        indices = np.random.permutation(len(x))
-        x = x[indices]
-        y = y[indices]
+    val_loader = None
+    if x_val is not None and y_val is not None:
+        x_val_tensor = torch.FloatTensor(x_val)
+        y_val_tensor = torch.LongTensor(y_val)
+        val_dataset = TensorDataset(x_val_tensor, y_val_tensor)
+        val_loader = DataLoader(val_dataset, batch_size=batch_size, shuffle=False)
     
-    # Calculate split indices
-    n_samples = len(x)
-    test_idx = int(n_samples * (1 - test_split))
-    val_idx = int(test_idx * (1 - validation_split))
-    
-    # Split the data
-    x_train = x[:val_idx]
-    x_val = x[val_idx:test_idx]
-    x_test = x[test_idx:]
-    
-    y_train = y[:val_idx]
-    y_val = y[val_idx:test_idx]
-    y_test = y[test_idx:]
-    
-    return x_train, x_val, x_test, y_train, y_val, y_test
+    return train_loader, val_loader
 
 
 def normalize_data(x_train: np.ndarray, 
-                  x_val: np.ndarray = None, 
-                  x_test: np.ndarray = None) -> Tuple[np.ndarray, ...]:
-    """
-    Normalize data to [0, 1] range based on training data statistics.
-    """
-    # Calculate normalization parameters from training data
-    x_min = x_train.min()
-    x_max = x_train.max()
+                   x_val: Optional[np.ndarray] = None,
+                   x_test: Optional[np.ndarray] = None,
+                   method: str = 'standard') -> Tuple[np.ndarray, ...]:
+    """Normalize data using different methods."""
     
-    # Normalize training data
-    x_train_norm = (x_train - x_min) / (x_max - x_min)
-    
-    results = [x_train_norm]
-    
-    # Normalize validation data if provided
-    if x_val is not None:
-        x_val_norm = (x_val - x_min) / (x_max - x_min)
-        results.append(x_val_norm)
-    
-    # Normalize test data if provided
-    if x_test is not None:
-        x_test_norm = (x_test - x_min) / (x_max - x_min)
-        results.append(x_test_norm)
+    if method == 'standard':
+        # Standardization (mean=0, std=1)
+        mean = np.mean(x_train, axis=0)
+        std = np.std(x_train, axis=0)
+        std = np.where(std == 0, 1, std)  # Avoid division by zero
+        
+        x_train_norm = (x_train - mean) / std
+        
+        results = [x_train_norm]
+        if x_val is not None:
+            results.append((x_val - mean) / std)
+        if x_test is not None:
+            results.append((x_test - mean) / std)
+            
+    elif method == 'minmax':
+        # Min-max normalization (0 to 1)
+        min_val = np.min(x_train, axis=0)
+        max_val = np.max(x_train, axis=0)
+        range_val = max_val - min_val
+        range_val = np.where(range_val == 0, 1, range_val)  # Avoid division by zero
+        
+        x_train_norm = (x_train - min_val) / range_val
+        
+        results = [x_train_norm]
+        if x_val is not None:
+            results.append((x_val - min_val) / range_val)
+        if x_test is not None:
+            results.append((x_test - min_val) / range_val)
+    else:
+        raise ValueError(f"Unknown normalization method: {method}")
     
     return tuple(results) if len(results) > 1 else results[0]
+
+
+def split_data(x: np.ndarray, 
+               y: np.ndarray,
+               validation_split: float = 0.2,
+               test_split: Optional[float] = None,
+               random_state: int = 42) -> Tuple[np.ndarray, ...]:
+    """Split data into train/validation/test sets."""
+    
+    rng = np.random.default_rng(random_state)  # Use modern random generator
+    indices = rng.permutation(len(x))
+    
+    if test_split is not None:
+        # Three-way split
+        test_size = int(len(x) * test_split)
+        val_size = int(len(x) * validation_split)
+        
+        test_indices = indices[:test_size]
+        val_indices = indices[test_size:test_size + val_size]
+        train_indices = indices[test_size + val_size:]
+        
+        return (x[train_indices], x[val_indices], x[test_indices],
+                y[train_indices], y[val_indices], y[test_indices])
+    else:
+        # Two-way split
+        val_size = int(len(x) * validation_split)
+        val_indices = indices[:val_size]
+        train_indices = indices[val_size:]
+        
+        return (x[train_indices], x[val_indices], 
+                y[train_indices], y[val_indices])

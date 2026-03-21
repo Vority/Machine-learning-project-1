@@ -1,39 +1,40 @@
-# Configuration for the TensorFlow ML Project
+# Configuration for the PyTorch ML Project
 
 # Model configuration
 model:
   name: "base_model"
-  architecture: "dense"  # dense, cnn, rnn, transformer
-  input_shape: [28, 28, 1]  # Example for MNIST-like data
-  num_classes: 10
-  
-  # Layer configurations
-  hidden_layers: [128, 64, 32]
-  dropout_rate: 0.2
-  activation: "relu"
-  output_activation: "softmax"
+  architecture: "simple"  # simple, cnn
+  input_size: 784  # For flattened MNIST images
+  hidden_sizes: [128, 64, 32]
+  output_size: 10  # Number of classes
+  dropout_rate: 0.5
+
+  # CNN-specific settings (if architecture is 'cnn')
+  cnn:
+    in_channels: 1
+    num_classes: 10
+    hidden_size: 64
 
 # Training configuration
 training:
-  batch_size: 32
-  epochs: 50
+  batch_size: 64
+  epochs: 10
   learning_rate: 0.001
-  optimizer: "adam"  # adam, sgd, rmsprop
+  optimizer: "adam"  # adam, sgd, adamw
   
-  # Loss and metrics
-  loss: "sparse_categorical_crossentropy"
-  metrics: ["accuracy"]
+  # Loss function (will use CrossEntropyLoss for classification)
+  loss: "cross_entropy"
   
   # Validation
   validation_split: 0.2
   shuffle: true
   
-  # Early stopping
-  early_stopping:
-    enabled: true
-    patience: 10
-    monitor: "val_loss"
-    restore_best_weights: true
+  # Learning rate scheduling
+  lr_scheduler:
+    enabled: false
+    type: "step"  # step, cosine, exponential
+    step_size: 10
+    gamma: 0.1
 
 # Data configuration
 data:
@@ -47,9 +48,8 @@ data:
   augmentation:
     enabled: false
     rotation_range: 10
-    width_shift_range: 0.1
-    height_shift_range: 0.1
-    horizontal_flip: false
+    brightness: 0.2
+    contrast: 0.2
 
 # Paths and directories
 paths:
@@ -65,19 +65,16 @@ logging:
   log_to_file: true
   log_file: "logs/training.log"
   
-# TensorBoard configuration
+# TensorBoard configuration (PyTorch supports TensorBoard too)
 tensorboard:
   enabled: true
-  update_freq: "epoch"  # batch, epoch
-  histogram_freq: 1
-  write_graph: true
-  write_images: false
-
+  log_dir: "logs/tensorboard"
+  
 # Random seed for reproducibility
 seed: 42
 
-# GPU configuration
-gpu:
-  enabled: true
-  memory_growth: true  # Allow GPU memory to grow dynamically
-  mixed_precision: false  # Enable mixed precision training
+# Device configuration
+device:
+  # Will auto-detect CUDA/MPS/CPU
+  force_cpu: false  # Set to true to force CPU usage
+  cuda_benchmark: true  # Enable CUDNN benchmark for performance

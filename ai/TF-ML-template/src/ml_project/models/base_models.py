@@ -1,159 +1,198 @@
 """
-Base model class and common model architectures for TensorFlow.
+Base model class and common model architectures for PyTorch.
 """
 
-import tensorflow as tf
+import torch
+import torch.nn as nn
+import torch.optim as optim
+import torch.nn.functional as F
 from abc import ABC, abstractmethod
-from typing import Tuple, List, Optional
+from typing import Tuple, List, Optional, Dict, Any
 
 
-class BaseModel(ABC):
+class BaseModel(nn.Module, ABC):
     """Abstract base class for all models."""
     
-    def __init__(self, config: dict):
+    def __init__(self, config: Dict[str, Any]):
+        super(BaseModel, self).__init__()
         self.config = config
-        self.model = None
         
     @abstractmethod
-    def build_model(self) -> tf.keras.Model:
-        """Build and return the model architecture."""
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        """Forward pass through the model."""
         pass
     
-    def compile_model(self, optimizer: str = 'adam', 
-                     loss: str = 'sparse_categorical_crossentropy',
-                     metrics: List[str] = ['accuracy']):
-        """Compile the model with specified optimizer, loss, and metrics."""
-        if self.model is None:
-            raise ValueError("Model must be built before compilation")
-            
-        self.model.compile(
-            optimizer=optimizer,
-            loss=loss,
-            metrics=metrics
-        )
+    def get_optimizer(self, optimizer_name: str = 'adam', 
+                     learning_rate: float = 0.001, **kwargs) -> torch.optim.Optimizer:
+        """Get optimizer for the model."""
+        if optimizer_name.lower() == 'adam':
+            return optim.Adam(self.parameters(), lr=learning_rate, **kwargs)
+        elif optimizer_name.lower() == 'sgd':
+            return optim.SGD(self.parameters(), lr=learning_rate, **kwargs)
+        elif optimizer_name.lower() == 'adamw':
+            return optim.AdamW(self.parameters(), lr=learning_rate, **kwargs)
+        else:
+            raise ValueError(f"Optimizer '{optimizer_name}' not supported")
+    
+    def count_parameters(self) -> Tuple[int, int]:
+        """Count total and trainable parameters."""
+        total_params = sum(p.numel() for p in self.parameters())
+        trainable_params = sum(p.numel() for p in self.parameters() if p.requires_grad)
+        return total_params, trainable_params
     
     def summary(self):
         """Print model summary."""
-        if self.model:
-            return self.model.summary()
-        else:
-            print("Model not built yet")
+        total_params, trainable_params = self.count_parameters()
+        print(f"Model: {self.__class__.__name__}")
+        print(f"Total parameters: {total_params:,}")
+        print(f"Trainable parameters: {trainable_params:,}")
+        print(f"Model architecture:\n{self}")
 
 
 class SimpleNeuralNetwork(BaseModel):
     """Simple fully connected neural network."""
     
-    def build_model(self) -> tf.keras.Model:
-        """Build a simple dense neural network."""
-        model = tf.keras.Sequential()
+    def __init__(self, config: Dict[str, Any]):
+        super(SimpleNeuralNetwork, self).__init__(config)
         
-        # Input layer
-        input_shape = self.config.get('input_shape', [784])
+        # Get configuration
+        input_size = config.get('input_size', 784)
+        hidden_sizes = config.get('hidden_sizes', [128, 64])
+        output_size = config.get('output_size', 10)
+        dropout_rate = config.get('dropout_rate', 0.5)
         
-        # Hidden layers
-        hidden_layers = self.config.get('hidden_layers', [128, 64])
-        activation = self.config.get('activation', 'relu')
-        dropout_rate = self.config.get('dropout_rate', 0.2)
+        # Build layers
+        layers = []
+        prev_size = input_size
         
-        for i, units in enumerate(hidden_layers):
-            if i == 0:
-                model.add(tf.keras.layers.Dense(
-                    units, 
-                    activation=activation, 
-                    input_shape=input_shape,
-                    name=f'dense_{i+1}'
-                ))
-            else:
-                model.add(tf.keras.layers.Dense(
-                    units, 
-                    activation=activation,
-                    name=f'dense_{i+1}'
-                ))
-            
-            # Add dropout
-            if dropout_rate > 0:
-                model.add(tf.keras.layers.Dropout(dropout_rate, name=f'dropout_{i+1}'))
+        for hidden_size in hidden_sizes:
+            layers.extend([
+                nn.Linear(prev_size, hidden_size),
+                nn.ReLU(),
+                nn.Dropout(dropout_rate)
+            ])
+            prev_size = hidden_size
         
         # Output layer
-        num_classes = self.config.get('num_classes', 10)
-        output_activation = self.config.get('output_activation', 'softmax')
+        layers.append(nn.Linear(prev_size, output_size))
         
-        model.add(tf.keras.layers.Dense(
-            num_classes, 
-            activation=output_activation,
-            name='output'
-        ))
-        
-        self.model = model
-        return model
+        # Create the sequential model
+        self.network = nn.Sequential(*layers)
+    
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        """Forward pass through the network."""
+        # Flatten input if needed (for image data)
+        if x.dim() > 2:
+            x = x.view(x.size(0), -1)
+        return self.network(x)
 
 
 class ConvolutionalNN(BaseModel):
     """Convolutional Neural Network for image classification."""
     
-    def build_model(self) -> tf.keras.Model:
-        """Build a CNN model."""
-        model = tf.keras.Sequential()
+    def __init__(self, config: Dict[str, Any]):
+        super(ConvolutionalNN, self).__init__(config)
         
-        # Input shape for images (height, width, channels)
-        input_shape = self.config.get('input_shape', [28, 28, 1])
+        # Get configuration
+        in_channels = config.get('in_channels', 1)
+        num_classes = config.get('num_classes', 10)
         
         # Convolutional layers
-        conv_layers = self.config.get('conv_layers', [
-            {'filters': 32, 'kernel_size': 3, 'activation': 'relu'},
-            {'filters': 64, 'kernel_size': 3, 'activation': 'relu'},
-            {'filters': 64, 'kernel_size': 3, 'activation': 'relu'}
-        ])
-        
-        for i, layer_config in enumerate(conv_layers):
-            if i == 0:
-                model.add(tf.keras.layers.Conv2D(
-                    filters=layer_config['filters'],
-                    kernel_size=layer_config['kernel_size'],
-                    activation=layer_config['activation'],
-                    input_shape=input_shape,
-                    name=f'conv2d_{i+1}'
-                ))
-            else:
-                model.add(tf.keras.layers.Conv2D(
-                    filters=layer_config['filters'],
-                    kernel_size=layer_config['kernel_size'],
-                    activation=layer_config['activation'],
-                    name=f'conv2d_{i+1}'
-                ))
+        self.conv_layers = nn.Sequential(
+            nn.Conv2d(in_channels, 32, kernel_size=3, padding=1),
+            nn.ReLU(),
+            nn.MaxPool2d(kernel_size=2, stride=2),
             
-            # Add pooling after each conv layer
-            model.add(tf.keras.layers.MaxPooling2D(
-                pool_size=(2, 2),
-                name=f'maxpool_{i+1}'
-            ))
+            nn.Conv2d(32, 64, kernel_size=3, padding=1),
+            nn.ReLU(),
+            nn.MaxPool2d(kernel_size=2, stride=2),
+            
+            nn.Conv2d(64, 64, kernel_size=3, padding=1),
+            nn.ReLU(),
+            nn.MaxPool2d(kernel_size=2, stride=2)
+        )
         
-        # Flatten for dense layers
-        model.add(tf.keras.layers.Flatten(name='flatten'))
+        # Calculate the size after conv layers (assuming 28x28 input)
+        # After 3 MaxPool2d layers with stride 2: 28 -> 14 -> 7 -> 3
+        conv_output_size = 64 * 3 * 3  # 64 channels, 3x3 spatial size
         
-        # Dense layers
-        hidden_layers = self.config.get('hidden_layers', [64])
-        dropout_rate = self.config.get('dropout_rate', 0.5)
+        # Fully connected layers
+        hidden_size = config.get('hidden_size', 64)
+        dropout_rate = config.get('dropout_rate', 0.5)
         
-        for i, units in enumerate(hidden_layers):
-            model.add(tf.keras.layers.Dense(
-                units, 
-                activation='relu',
-                name=f'dense_{i+1}'
-            ))
-            if dropout_rate > 0:
-                model.add(tf.keras.layers.Dropout(dropout_rate))
-        
-        # Output layer
-        num_classes = self.config.get('num_classes', 10)
-        model.add(tf.keras.layers.Dense(
-            num_classes, 
-            activation='softmax',
-            name='output'
-        ))
-        
-        self.model = model
-        return model
+        self.fc_layers = nn.Sequential(
+            nn.Flatten(),
+            nn.Linear(conv_output_size, hidden_size),
+            nn.ReLU(),
+            nn.Dropout(dropout_rate),
+            nn.Linear(hidden_size, num_classes)
+        )
+    
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        """Forward pass through the CNN."""
+        x = self.conv_layers(x)
+        x = self.fc_layers(x)
+        return x
+
+
+# Utility functions for creating models
+def create_model(model_type: str, config: Dict[str, Any]) -> BaseModel:
+    """Factory function to create different model types."""
+    if model_type.lower() == 'simple' or model_type.lower() == 'dense':
+        return SimpleNeuralNetwork(config)
+    elif model_type.lower() == 'cnn' or model_type.lower() == 'conv':
+        return ConvolutionalNN(config)
+    else:
+        raise ValueError(f"Model type '{model_type}' not supported")
+
+
+def get_device() -> torch.device:
+    """Get the best available device (GPU if available, otherwise CPU)."""
+    if torch.cuda.is_available():
+        return torch.device('cuda')
+    elif hasattr(torch.backends, 'mps') and torch.backends.mps.is_available():
+        return torch.device('mps')  # Apple Silicon GPU
+    else:
+        return torch.device('cpu')
+
+
+def set_random_seeds(seed: int = 42):
+    """Set random seeds for reproducibility."""
+    torch.manual_seed(seed)
+    if torch.cuda.is_available():
+        torch.cuda.manual_seed(seed)
+        torch.cuda.manual_seed_all(seed)
+    import numpy as np
+    import random
+    np.random.seed(seed)
+    random.seed(seed)
+
+
+# Example usage and testing
+if __name__ == "__main__":
+    # Test SimpleNeuralNetwork
+    config_simple = {
+        'input_size': 784,
+        'hidden_sizes': [128, 64],
+        'output_size': 10,
+        'dropout_rate': 0.5
+    }
+    
+    simple_model = SimpleNeuralNetwork(config_simple)
+    simple_model.summary()
+    
+    # Test ConvolutionalNN
+    config_cnn = {
+        'in_channels': 1,
+        'num_classes': 10,
+        'hidden_size': 64,
+        'dropout_rate': 0.5
+    }
+    
+    cnn_model = ConvolutionalNN(config_cnn)
+    cnn_model.summary()
+    
+    print("\n✓ Model definitions loaded successfully!")
 
 
 def create_model(model_type: str, config: dict) -> BaseModel:
